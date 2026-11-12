@@ -802,26 +802,18 @@
     }
 }
 
+/* Print / Save as PDF: the PDF always uses the per-scope boxes (banner +
+   stat cards), whichever layout is on screen. The results table is a
+   screen-only view. */
 @media print {
-    .tracer-table-wrap {
-        overflow: visible;
+    .tracer-results-table,
+    .tracer-results-table.is-active,
+    .tracer-view-toggle {
+        display: none !important;
     }
 
-    .tracer-table th,
-    .tracer-table td {
-        color: #111 !important;
-        background: #fff !important;
-        border-color: #bbb !important;
-        padding: 4px 6px;
-        font-size: 9pt;
-    }
-
-    .tracer-table td button {
-        color: #111 !important;
-    }
-
-    .tracer-table-unit {
-        position: static;
+    .tracer-results-cards {
+        display: block !important;
     }
 }
 
