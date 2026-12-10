@@ -707,8 +707,10 @@ router.post('/photos', requireMover, adminWriteLimiter, (req, res) => {
 // -- Purchase orders -------------------------------------------------------
 //
 // Placed with a vendor, tracked to delivery, one PI document. Anyone who can
-// move stock can log one (requireMover); status moves placed -> received via
-// the Receive form (movements/batch with order_id) or by hand, or -> cancelled.
+// move stock can log one (requireMover). Receipts go through the Receive form
+// (movements/batch with order_id) and may be part deliveries: the order stays
+// placed, showing what is still to come, until everything has arrived or it
+// is closed by hand. An order nothing has arrived against can be cancelled.
 
 const docs = require('../inventoryDocs');
 
@@ -925,8 +927,11 @@ router.post('/movements/batch', requireMover, adminWriteLimiter, async (req, res
             reference: body.reference != null ? trimStr(body.reference) || null : null,
             note: body.note != null ? trimStr(body.note) || null : null,
             occurredAt,
-            // Receiving a purchase order: links the movements and closes it.
-            orderId: kind === 'receipt' && body.order_id != null ? trimStr(body.order_id) || null : null
+            // Receiving a purchase order: links the movements, and closes the
+            // order once everything has arrived — or now, if close_order says
+            // the balance is not coming.
+            orderId: kind === 'receipt' && body.order_id != null ? trimStr(body.order_id) || null : null,
+            closeOrder: body.close_order === true || body.close_order === 'true'
         };
         const allowNegative = body.allow_negative === true || body.allow_negative === 'true';
 
@@ -948,6 +953,8 @@ router.post('/movements/batch', requireMover, adminWriteLimiter, async (req, res
                 to_location_id: toLocationId,
                 to_all_bus: toAllBus || undefined,
                 order_id: header.orderId || undefined,
+                order_status: result.order ? result.order.status : undefined,
+                order_pending: result.order ? result.order.pending_base : undefined,
                 occurred_at: occurredAt || undefined
             },
             metadata: allowNegative ? { allow_negative: true } : undefined

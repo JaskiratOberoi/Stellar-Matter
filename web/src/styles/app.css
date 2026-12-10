@@ -4255,6 +4255,16 @@ td.inv-low {
     color: rgb(var(--nx-signal-info));
 }
 
+/* Open, with some of it already in stock. */
+.inv-order-badge.is-part {
+    background: rgb(var(--nx-signal-warning) / 0.16);
+    color: rgb(var(--nx-signal-warning));
+}
+
+.inv-order-tocome {
+    margin: 0 0 3px;
+}
+
 .inv-order-badge.is-received {
     background: rgb(var(--nx-signal-success) / 0.16);
     color: rgb(var(--nx-signal-success));

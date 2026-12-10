@@ -1927,6 +1927,20 @@ function orderUnits(order) {
     return (order.lines || []).reduce((s, l) => s + (Number(l.qty_base) || 0), 0);
 }
 
+/** Units still to come on a line; an order from before part receipts has none received. */
+function linePending(line) {
+    return line.pending_base != null ? Number(line.pending_base) || 0 : Number(line.qty_base) || 0;
+}
+
+function orderPending(order) {
+    return (order.lines || []).reduce((s, l) => s + linePending(l), 0);
+}
+
+/** Open, with some of it already in stock. */
+function isPartReceived(order) {
+    return order.status === 'placed' && Number(order.received_base) > 0;
+}
+
 /** PDF picker as a chip; hidden native input. */
 function PiPicker({ name, uploading, onPick, onClear, compact }) {
     const inputRef = useRef(null);
@@ -2364,8 +2378,27 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                             {orders.map((o) => {
                                 const due = dueLabel(o);
                                 const lines = o.lines || [];
-                                const preview = lines.slice(0, 2).map((l) => `${l.material_name} ${fmt(l.qty_base)}`).join(' · ');
-                                const more = lines.length - 2;
+                                // Part received: the row lists what is still to
+                                // come, line by line, not what was ordered.
+                                const part = isPartReceived(o);
+                                const pending = orderPending(o);
+                                const listed = part ? lines.filter((l) => linePending(l) > 0) : lines;
+                                const preview = listed
+                                    .slice(0, 2)
+                                    .map((l) =>
+                                        part
+                                            ? `${l.material_name} ${fmt(linePending(l))} of ${fmt(l.qty_base)}`
+                                            : `${l.material_name} ${fmt(l.qty_base)}`
+                                    )
+                                    .join(' · ');
+                                const more = listed.length - 2;
+                                const linesTitle = lines
+                                    .map((l) =>
+                                        part
+                                            ? `${l.material_name} × ${fmt(l.qty_base)} ${l.base_unit} — ${linePending(l) > 0 ? `${fmt(linePending(l))} to come` : 'all received'}`
+                                            : `${l.material_name} × ${fmt(l.qty_base)} ${l.base_unit}`
+                                    )
+                                    .join(', ');
                                 return (
                                     <tr key={o.id} className={`inv-order-row is-${o.status}`}>
                                         <td className="inv-when inv-order-when">
@@ -2394,11 +2427,15 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                                                 <span className="inv-inactive-tag">{o.destination_name ? 'direct' : 'site TBD'}</span>
                                             )}
                                         </td>
-                                        <td className="inv-details inv-order-lines-cell" title={lines.map((l) => `${l.material_name} × ${fmt(l.qty_base)} ${l.base_unit}`).join(', ')}>
+                                        <td className="inv-details inv-order-lines-cell" title={linesTitle}>
+                                            {part && <span className="inv-due inv-order-tocome">Still to come</span>}
                                             {preview}
                                             {more > 0 && <span className="inv-vendor-supplies-more"> +{more}</span>}
                                         </td>
-                                        <td className="num inv-qty inv-order-units">{fmt(orderUnits(o))}</td>
+                                        <td className="num inv-qty inv-order-units">
+                                            {fmt(orderUnits(o))}
+                                            {part && <span className="inv-due is-warning">{fmt(pending)} to come</span>}
+                                        </td>
                                         <td className="inv-order-pi">
                                             {o.pi_path ? (
                                                 <a className="chip chip-tool" href={apiUrl(o.pi_path)} target="_blank" rel="noreferrer" title={o.pi_name || 'Proforma invoice'}>
@@ -2412,11 +2449,16 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                                             )}
                                         </td>
                                         <td className="inv-order-status">
-                                            <span className={`inv-kbadge inv-order-badge is-${o.status}`}>
-                                                {o.status === 'received' && o.receipt_count > 0
-                                                    ? `received · ${fmt(o.receipt_count)} receipt${o.receipt_count === 1 ? '' : 's'}`
-                                                    : o.status}
+                                            <span className={`inv-kbadge inv-order-badge is-${part ? 'part' : o.status}`}>
+                                                {part
+                                                    ? 'part received'
+                                                    : o.status === 'received' && o.receipt_count > 0
+                                                      ? `received · ${fmt(o.receipt_count)} receipt${o.receipt_count === 1 ? '' : 's'}`
+                                                      : o.status}
                                             </span>
+                                            {o.status === 'received' && pending > 0 && (
+                                                <span className="inv-due">{fmt(pending)} not delivered</span>
+                                            )}
                                         </td>
                                         {canMove && (
                                             <td className="inv-row-actions">
@@ -2429,12 +2471,14 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                                                         >
                                                             Receive
                                                         </button>
+                                                        {/* Stock has arrived against it, so it
+                                                            can be closed short, not cancelled. */}
                                                         <button type="button" className="chip chip-tool" onClick={() => setConfirmCancelId(o.id)}>
-                                                            Cancel
+                                                            {part ? 'Close' : 'Cancel'}
                                                         </button>
                                                     </>
                                                 )}
-                                                {o.status === 'placed' && confirmCancelId === o.id && (
+                                                {o.status === 'placed' && confirmCancelId === o.id && !part && (
                                                     <span className="inv-void-ask" role="alert">
                                                         <span>Cancel this order with {o.vendor_name}?</span>
                                                         <button type="button" className="chip chip-tool chip-danger" onClick={() => setStatus(o, 'cancelled')}>
@@ -2442,6 +2486,17 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                                                         </button>
                                                         <button type="button" className="chip chip-tool" onClick={() => setConfirmCancelId(null)}>
                                                             Keep
+                                                        </button>
+                                                    </span>
+                                                )}
+                                                {o.status === 'placed' && confirmCancelId === o.id && part && (
+                                                    <span className="inv-void-ask" role="alert">
+                                                        <span>Close with {fmt(pending)} units not delivered?</span>
+                                                        <button type="button" className="chip chip-tool chip-danger" onClick={() => setStatus(o, 'received')}>
+                                                            Close order
+                                                        </button>
+                                                        <button type="button" className="chip chip-tool" onClick={() => setConfirmCancelId(null)}>
+                                                            Keep open
                                                         </button>
                                                     </span>
                                                 )}
@@ -2526,6 +2581,8 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
     const [orderLabel, setOrderLabel] = useState('');
     // The order row itself, kept so the header can show when it was recorded.
     const [orderMeta, setOrderMeta] = useState(null);
+    // A part delivery leaves the order open; ticking this closes it anyway.
+    const [closeShort, setCloseShort] = useState(false);
 
     const vendor = activeVendors.find((v) => v.id === vendorId) || null;
 
@@ -2544,17 +2601,28 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
         if (order.vendor_id) setVendorId(order.vendor_id);
         if (order.destination_location_id) setToLocationId(order.destination_location_id);
         if (order.reference) setReference(order.reference);
+        // Only what is still to come: a second delivery starts from the
+        // balance, in the order's packs where that divides evenly.
         replaceLines(
-            (order.lines || []).map((l) => ({
-                materialId: l.material_id,
-                packSize: String(l.pack_size || 1),
-                packQty: String(l.pack_qty || '')
-            }))
+            (order.lines || [])
+                .filter((l) => linePending(l) > 0)
+                .map((l) => {
+                    const pending = linePending(l);
+                    const size = Number(l.pack_size) || 1;
+                    const whole = pending % size === 0;
+                    return {
+                        materialId: l.material_id,
+                        packSize: String(whole ? size : 1),
+                        packQty: String(whole ? pending / size : pending)
+                    };
+                })
         );
+        setCloseShort(false);
         setErr(null);
     }, [order, replaceLines]);
 
     function dropOrder() {
+        setCloseShort(false);
         setOrderId(null);
         setOrderLabel('');
         setOrderMeta(null);
@@ -2585,6 +2653,20 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
     const totalUnits = validLines.reduce((s, l) => s + (Number(l.packSize) || 0) * (Number(l.packQty) || 0), 0);
     const anyUploading = lines.some((l) => l.uploading);
 
+    // What the order would still be owed after this receipt, per material.
+    const orderShortBy = (() => {
+        if (!orderId || !orderMeta) return 0;
+        const owed = new Map();
+        for (const l of orderMeta.lines || []) owed.set(l.material_id, (owed.get(l.material_id) || 0) + linePending(l));
+        for (const l of validLines) {
+            if (!owed.has(l.materialId)) continue;
+            owed.set(l.materialId, owed.get(l.materialId) - (Number(l.packSize) || 0) * (Number(l.packQty) || 0));
+        }
+        let short = 0;
+        for (const v of owed.values()) short += Math.max(0, v);
+        return short;
+    })();
+
     async function onSubmit(e) {
         e.preventDefault();
         setErr(null);
@@ -2596,6 +2678,7 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
                 kind: 'receipt',
                 to_location_id: toLocationId,
                 order_id: orderId || undefined,
+                close_order: orderId && closeShort && orderShortBy > 0 ? true : undefined,
                 vendor_id: vendorId || undefined,
                 reference: reference || undefined,
                 note: note || undefined,
@@ -2610,11 +2693,19 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
             await reload();
             const n = (result.movements && result.movements.length) || validLines.length;
             rememberLocation(LS_RECEIVE_DEST, toLocationId);
+            // A part delivery leaves the order open with the balance on it.
+            const orderOpen = Boolean(orderId && result.order && result.order.status === 'placed');
+            const orderTail = !orderId
+                ? ''
+                : orderOpen
+                  ? ` — ${fmt(orderPending(result.order))} still to come on order ${orderLabel}`
+                  : ` — order ${orderLabel} closed`;
             onDone(
-                `Received ${fmt(totalUnits)} units across ${fmt(n)} material${n === 1 ? '' : 's'}${orderId ? ` — order ${orderLabel} closed` : ''}.`,
-                // Undoing would void the stock but leave the order closed, so
-                // order receipts are corrected from the Ledger.
-                orderId ? undefined : { undoIds: (result.movements || []).map((m) => m.id) }
+                `Received ${fmt(totalUnits)} units across ${fmt(n)} material${n === 1 ? '' : 's'}${orderTail}.`,
+                // Undoing voids the stock, which puts the quantity back on an
+                // open order. A closed order stays closed, so a receipt that
+                // closed one is corrected from the Ledger.
+                orderId && !orderOpen ? undefined : { undoIds: (result.movements || []).map((m) => m.id) }
             );
             if (orderId) dropOrder();
             resetLines();
@@ -2657,7 +2748,12 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
                     caption={
                         orderId ? (
                             <>
-                                Receiving purchase order {orderLabel} — recording this closes the order
+                                Receiving purchase order {orderLabel} —{' '}
+                                {orderShortBy > 0
+                                    ? closeShort
+                                        ? `closing it with ${fmt(orderShortBy)} units not delivered`
+                                        : `${fmt(orderShortBy)} units stay on the order for the next delivery`
+                                    : 'recording this completes the order'}
                                 {showRecorded && orderMeta && orderMeta.created_at && (
                                     <RecordedStamp
                                         at={orderMeta.created_at}
@@ -2801,6 +2897,22 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
                         <button type="button" className="inv-line-add" onClick={addLine}>
                             + Add material
                         </button>
+                        {orderId && orderShortBy > 0 && (
+                            <label className="inv-toggle inv-toggle-field">
+                                <input
+                                    type="checkbox"
+                                    className="inv-toggle-input"
+                                    checked={closeShort}
+                                    onChange={(e) => setCloseShort(e.target.checked)}
+                                />
+                                <span className="inv-toggle-track" aria-hidden="true">
+                                    <span className="inv-toggle-thumb" />
+                                </span>
+                                <span className="inv-toggle-label">
+                                    Nothing more is coming — close the order {fmt(orderShortBy)} units short
+                                </span>
+                            </label>
+                        )}
                     </div>
                 </form>
             </section>
@@ -2815,7 +2927,19 @@ function ReceiveView({ inventory, canMove, showRecorded = false, onDone, onGoto,
                     ['Vendor', vendor ? vendor.name : '—'],
                     ['Into', destination ? destination.name : '—', 'inv-docket-strong'],
                     ['Date', fmtDateInput(occurredOn)],
-                    ['With photo', `${fmt(validLines.filter((l) => l.photoUrl).length)} of ${fmt(validLines.length)}`]
+                    ['With photo', `${fmt(validLines.filter((l) => l.photoUrl).length)} of ${fmt(validLines.length)}`],
+                    ...(orderId
+                        ? [
+                              [
+                                  'Order',
+                                  orderShortBy > 0
+                                      ? closeShort
+                                          ? `closes ${fmt(orderShortBy)} short`
+                                          : `${fmt(orderShortBy)} still to come`
+                                      : 'complete'
+                              ]
+                          ]
+                        : [])
                 ]}
                 lines={validLines.map((l) => {
                     const m = matById.get(l.materialId);

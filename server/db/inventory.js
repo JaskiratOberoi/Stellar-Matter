@@ -955,7 +955,9 @@ async function createMovementsBatch(orgId, header, lines, opts = {}) {
             movementIds.push(...lineIds);
         }
         // Receiving from a purchase order: link every movement back to the
-        // order and close it, all inside the same transaction as the stock.
+        // order, all inside the same transaction as the stock. The order
+        // closes only once nothing is left to come (or when the receiver says
+        // the rest is not coming); a part delivery leaves it open.
         if (header.orderId) {
             const ord = await client.query(
                 `SELECT id, status FROM inventory_orders WHERE org_id = $1 AND id = $2 FOR UPDATE`,
@@ -969,12 +971,15 @@ async function createMovementsBatch(orgId, header, lines, opts = {}) {
                 header.orderId,
                 movementIds
             ]);
-            await client.query(
-                `UPDATE inventory_orders
-                 SET status = 'received', received_at = NOW(), received_by = $3
-                 WHERE org_id = $1 AND id = $2`,
-                [orgId, header.orderId, opts.createdBy ?? null]
-            );
+            const pending = await orderPendingTx(client, header.orderId);
+            if (pending === 0 || header.closeOrder) {
+                await client.query(
+                    `UPDATE inventory_orders
+                     SET status = 'received', received_at = NOW(), received_by = $3
+                     WHERE org_id = $1 AND id = $2`,
+                    [orgId, header.orderId, opts.createdBy ?? null]
+                );
+            }
         }
         await client.query('COMMIT');
         const movements = [];
@@ -983,6 +988,7 @@ async function createMovementsBatch(orgId, header, lines, opts = {}) {
         }
         return {
             movements,
+            order: header.orderId ? await getOrder(orgId, header.orderId) : undefined,
             lines: lines.length,
             destination_names: destinationNames.length ? destinationNames : undefined
         };
@@ -1090,11 +1096,58 @@ const ORDER_SELECT = `
                WHERE ol.order_id = o.id
            ), '[]'::json) AS lines,
            (SELECT COUNT(*)::int FROM inventory_movements mv
-             WHERE mv.order_id = o.id AND mv.voided_at IS NULL) AS receipt_count
+             WHERE mv.order_id = o.id AND mv.voided_at IS NULL) AS receipt_count,
+           COALESCE((
+               SELECT json_object_agg(t.material_id, t.qty)
+               FROM (SELECT mv.material_id, SUM(mv.qty_base)::bigint AS qty
+                     FROM inventory_movements mv
+                     WHERE mv.order_id = o.id AND mv.voided_at IS NULL
+                     GROUP BY mv.material_id) t
+           ), '{}'::json) AS received_by_material
     FROM inventory_orders o
     LEFT JOIN inventory_vendors v ON v.id = o.vendor_id
     LEFT JOIN inventory_locations l ON l.id = o.destination_location_id
     LEFT JOIN users cu ON cu.id = o.created_by`;
+
+/**
+ * What has arrived against an order is never stored: it is the order's
+ * linked, un-voided receipts, so voiding one in the Ledger puts its quantity
+ * back on the order. Each line gets received_base / pending_base; a material
+ * ordered on two lines fills them in order. Anything received beyond what was
+ * ordered counts for stock but not here.
+ */
+function withReceiptProgress(order) {
+    if (!order) return order;
+    const { received_by_material: got, ...rest } = order;
+    const left = new Map(Object.entries(got || {}).map(([k, v]) => [k, Number(v) || 0]));
+    let ordered = 0;
+    let received = 0;
+    const lines = (order.lines || []).map((l) => {
+        const qty = Number(l.qty_base) || 0;
+        const avail = left.get(l.material_id) || 0;
+        const taken = Math.min(qty, avail);
+        left.set(l.material_id, avail - taken);
+        ordered += qty;
+        received += taken;
+        return { ...l, received_base: taken, pending_base: qty - taken };
+    });
+    return { ...rest, lines, ordered_base: ordered, received_base: received, pending_base: ordered - received };
+}
+
+/** Units still to come on an order, read inside the caller's transaction. */
+async function orderPendingTx(client, orderId) {
+    const r = await client.query(
+        `SELECT COALESCE(SUM(GREATEST(ol.qty - COALESCE(rc.qty, 0), 0)), 0)::bigint AS pending
+         FROM (SELECT material_id, SUM(qty_base) AS qty
+               FROM inventory_order_lines WHERE order_id = $1 GROUP BY material_id) ol
+         LEFT JOIN (SELECT material_id, SUM(qty_base) AS qty
+                    FROM inventory_movements
+                    WHERE order_id = $1 AND voided_at IS NULL GROUP BY material_id) rc
+           ON rc.material_id = ol.material_id`,
+        [orderId]
+    );
+    return Number(r.rows[0].pending) || 0;
+}
 
 async function listOrders(orgId, { status = null, limit = 500 } = {}) {
     const pool = getPool();
@@ -1112,13 +1165,13 @@ async function listOrders(orgId, { status = null, limit = 500 } = {}) {
          LIMIT $${params.length}`,
         params
     );
-    return r.rows;
+    return r.rows.map(withReceiptProgress);
 }
 
 async function getOrder(orgId, id) {
     const pool = getPool();
     const r = await pool.query(`${ORDER_SELECT} WHERE o.org_id = $1 AND o.id = $2`, [orgId, id]);
-    return r.rows[0] || null;
+    return withReceiptProgress(r.rows[0] || null);
 }
 
 /**
@@ -1206,7 +1259,9 @@ const ORDER_EDITABLE = {
 /**
  * Patch header fields and/or move status. placed -> received | cancelled;
  * cancelled -> placed (reopen). A received order is closed for good — its
- * stock is in the ledger; correct that there.
+ * stock is in the ledger; correct that there. Setting received by hand is
+ * how a part-delivered order is closed when the rest is not coming; an order
+ * with receipts against it can be closed but not cancelled.
  */
 async function updateOrder(orgId, id, fields, opts = {}) {
     const pool = getPool();
@@ -1243,6 +1298,13 @@ async function updateOrder(orgId, id, fields, opts = {}) {
                 push('received_at', new Date());
                 push('received_by', opts.actorId ?? null);
             } else if (fields.status === 'cancelled') {
+                const got = await client.query(
+                    `SELECT 1 FROM inventory_movements WHERE order_id = $1 AND voided_at IS NULL LIMIT 1`,
+                    [id]
+                );
+                if (got.rows.length) {
+                    throw httpError('Part of this order has been received — close it instead of cancelling', 409);
+                }
                 push('cancelled_at', new Date());
                 push('cancelled_by', opts.actorId ?? null);
             } else if (fields.status === 'placed') {

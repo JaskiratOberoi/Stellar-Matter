@@ -642,9 +642,9 @@ async function migrateInventory(client) {
 
     // Purchase orders placed with vendors, tracked to delivery. An order is a
     // header (vendor, reference, dates, where it ships to, the PI document)
-    // plus lines. Status is set by people, not derived: placed -> received
-    // (via the Receive form, which links its movements back here) or
-    // cancelled. destination_location_id is optional — vendors sometimes ship
+    // plus lines. placed -> received (via the Receive form, which links its
+    // movements back here; a part delivery leaves the order placed and what
+    // is still to come is worked out from those movements) or cancelled. destination_location_id is optional — vendors sometimes ship
     // straight to a business unit (direct_dispatch), and sometimes it is
     // simply not decided at order time.
     await client.query(`
