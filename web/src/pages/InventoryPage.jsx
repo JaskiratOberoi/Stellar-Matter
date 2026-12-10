@@ -2400,7 +2400,7 @@ function OrdersView({ inventory, canMove, showRecorded = false, onDone, onGoto }
                                     )
                                     .join(', ');
                                 return (
-                                    <tr key={o.id} className={`inv-order-row is-${o.status}`}>
+                                    <tr key={o.id} className={`inv-order-row is-${o.status}${part ? ' is-part' : ''}`}>
                                         <td className="inv-when inv-order-when">
                                             <span className="inv-when-date">{fmtDateInput(o.ordered_on)}</span>
                                             {o.reference && <span className="inv-when-time">{o.reference}</span>}

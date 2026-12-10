@@ -4467,6 +4467,11 @@ td.inv-low {
         margin-left: auto;
         white-space: normal;
     }
+    /* "Part received" is a wider badge: the verbs (and the close question)
+       take their own line so Receive and Close stay side by side. */
+    .inv-orders-table tbody tr.is-part td.inv-row-actions { flex: 1 1 100%; }
+    .inv-orders-table tbody tr.is-part td.inv-row-actions .inv-void-ask { flex: 1 1 100%; }
+    .inv-orders-table tbody tr.is-part td.inv-row-actions .inv-void-ask > span { flex: 1 1 100%; text-align: right; }
     .inv-orders-table tbody tr td.inv-row-actions > * + * { margin-left: 0; }
     .inv-orders-table tbody tr td.inv-row-actions:empty { display: none; }
     .inv-orders-table tbody tr td.inv-row-actions .btn-primary,
